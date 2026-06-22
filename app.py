@@ -24,8 +24,9 @@ def clean_text(text):
     return [w for w in re.findall(r'\b[a-z]{2,20}\b', text) if w not in STOP_WORDS]
 
 # --- MAIN SEARCH ENGINE LOGIC ---
-def get_search_results(query):
-    print(f"\n--- DEBUG: Search Started for '{query}' ---")
+# Yahan 'lang' parameter add kiya gaya hai
+def get_search_results(query, lang=None):
+    print(f"\n--- DEBUG: Search Started for '{query}' | Lang: {lang} ---")
     query_words = clean_text(query)
     print(f"DEBUG: Cleaned words -> {query_words}")
     if not query_words: 
@@ -44,12 +45,12 @@ def get_search_results(query):
         scores = {} 
         page_titles = {} 
         page_word_counts = {}
+        page_snippets = {} # Naya dictionary snippet store karne ke liye
 
         for word in query_words:
             # 2. Document Frequency
             df_resp = supabase.table("word_index").select("url", count="exact").eq("word", word).limit(1).execute()
             doc_freq = df_resp.count
-            print(f"DEBUG: Word '{word}' found in {doc_freq} pages.")
             
             if not doc_freq or doc_freq == 0: continue
                 
@@ -62,20 +63,30 @@ def get_search_results(query):
             urls_for_word = [row['url'] for row in word_data.data]
             if not urls_for_word: continue
             
-            # Ab saare urls ka data 'pages' table se alag se layenge
-            pages_data = supabase.table("pages").select("url, title, total_words").in_("url", urls_for_word).execute()
+            # --- YAHAN UPDATE KIYA HAI ---
+            # 'pages' table se ab snippet aur language bhi laayenge
+            query_builder = supabase.table("pages").select("url, title, total_words, snippet, language").in_("url", urls_for_word)
+            
+            # Agar user ne lang select kiya hai, toh filter laga do (e.g., 'hi' ya 'en')
+            if lang:
+                query_builder = query_builder.eq("language", lang)
+                
+            pages_data = query_builder.execute()
             
             # Map banayenge fast access ke liye
             for p in pages_data.data:
-                page_titles[p['url']] = p.get('title', p['url'])
-                page_word_counts[p['url']] = p.get('total_words', 1)
+                url = p['url']
+                page_titles[url] = p.get('title', url)
+                page_word_counts[url] = p.get('total_words', 1)
+                # Agar snippet DB mein nahi hai, toh default text dikhayega
+                page_snippets[url] = p.get('snippet', 'No description available for this page.')
             
             # TF-IDF calculation
             for row in word_data.data:
                 url = row['url']
                 word_count = row['count']
                 
-                # Agar kisi reason se URL pages table mein nahi hai toh skip karein
+                # Agar URL language filter ki wajah se pages_data mein nahi aaya, toh skip karo
                 if url not in page_word_counts: continue
                 
                 total_words = page_word_counts[url]
@@ -86,7 +97,17 @@ def get_search_results(query):
 
         # 5. Sort results
         sorted_results = sorted(scores.items(), key=lambda x: x[1], reverse=True)[:20]
-        final_results = [{"url": url, "title": page_titles[url], "score": round(score, 4)} for url, score in sorted_results]
+        
+        # --- JSON RESPONSE MEIN SNIPPET ADD KIYA HAI ---
+        final_results = [
+            {
+                "url": url, 
+                "title": page_titles[url], 
+                "snippet": page_snippets[url], 
+                "score": round(score, 4)
+            } 
+            for url, score in sorted_results
+        ]
         
         print(f"DEBUG: Returning {len(final_results)} results.")
         return final_results
@@ -106,19 +127,23 @@ def home():
 @app.route('/search')
 def search():
     query = request.args.get('q', '').strip()
+    lang = request.args.get('lang', '').strip() # Browser se language parameter
+    
     if not query: 
         return render_template('index.html', results=[], query=query)
     
-    results = get_search_results(query)
+    results = get_search_results(query, lang if lang else None)
     return render_template('index.html', results=results, query=query)
 
 @app.route('/api/search')
 def api_search():
     query = request.args.get('q', '').strip()
+    lang = request.args.get('lang', '').strip() # Flutter app se language parameter
+    
     if not query:
         return jsonify({"results": [], "query": query})
         
-    results = get_search_results(query)
+    results = get_search_results(query, lang if lang else None)
     return jsonify({"results": results, "query": query})
 
 if __name__ == '__main__':
